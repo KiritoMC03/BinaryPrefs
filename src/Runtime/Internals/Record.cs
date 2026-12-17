@@ -32,7 +32,10 @@ namespace Appegy.Storage
 
         public override IReactiveCollection? AsReactiveCollection()
         {
-            return _valueCanBeReactiveCollection ? Value as IReactiveCollection : null;
+            if (!_valueCanBeReactiveCollection)
+                return null;
+
+            return (IReactiveCollection?)(object?)Value;
         }
     }
 }
