@@ -33,8 +33,9 @@ namespace Appegy.Storage
         public void Add(KeyValuePair<TKey, TValue> item)
         {
             ThrowIfDisposed();
-            ((ICollection<KeyValuePair<TKey, TValue>>)_dictionary).Add(item);
-            SetDirty();
+            if (item.Key is null)
+                throw new StorageDictionaryCollisionException("Null storage dictionary key.");
+            Add(item.Key, item.Value);
         }
 
         public override void Clear()
@@ -56,7 +57,8 @@ namespace Appegy.Storage
         public void Add(TKey key, TValue value)
         {
             ThrowIfDisposed();
-            _dictionary.Add(key, value);
+            if (!_dictionary.TryAdd(key, value))
+                throw new StorageDictionaryCollisionException();
             SetDirty();
         }
 

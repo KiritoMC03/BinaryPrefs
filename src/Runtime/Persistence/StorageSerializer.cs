@@ -1,10 +1,7 @@
-#nullable enable
-
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
-using System.Text;
+using System.Linq;
 
 // ReSharper disable once CheckNamespace
 namespace Appegy.Storage
@@ -12,26 +9,44 @@ namespace Appegy.Storage
     internal sealed class StorageSerializer
     {
         private readonly IReadOnlyList<BinarySection> _sections;
+        private readonly StorageSchemaHistory? _history;
+        private readonly int? _legacyRevision;
         private readonly PooledMemoryStream _stream = new();
         private readonly BinaryWriter _writer;
-
-        public StorageSerializer(IReadOnlyList<BinarySection> sections)
-        {
-            _sections = sections;
-            _writer = new BinaryWriter(_stream, Encoding.UTF8);
-        }
+        private readonly PayloadWriteStream _file;
 
         internal int BufferCapacity => _stream.Capacity;
 
+        public StorageSerializer(
+            IReadOnlyList<BinarySection> sections,
+            StorageSchemaHistory? history = null,
+            int? legacyRevision = null
+        )
+        {
+            _sections = sections;
+            _history = history;
+            if (legacyRevision is { } revision)
+                (history ?? throw new ArgumentNullException(nameof(history))).GetSchema(revision);
+            _legacyRevision = legacyRevision;
+            _file = new PayloadWriteStream(_stream);
+            _writer = new BinaryWriter(_file, StorageFormat.Utf8);
+        }
+
         public StorageSnapshot Serialize(Dictionary<string, Record> data)
         {
-            if (data.Count == 0)
+            if (data.Count == 0 && _history == null)
                 return StorageSnapshot.Empty;
 
             _stream.Reset();
             try
             {
-                StorageFormat.Write(_writer, _sections, data);
+                _file.Budget.Reset();
+                StorageFormat.Write(
+                    _writer,
+                    _sections,
+                    data,
+                    _history?.Current
+                );
             }
             catch
             {
@@ -42,38 +57,48 @@ namespace Appegy.Storage
             return new StorageSnapshot(buffer, length);
         }
 
-        public bool TryDeserialize
-        (
+        public Dictionary<string, Record> Deserialize(
             string filePath,
-            Dictionary<string, Record> data,
-            KeyLoadFailedBehaviour keyLoadFailedBehaviour,
-            [NotNullWhen(false)] out StorageFileCorruptedException? failure
+            KeyLoadFailedBehaviour keyLoadFailedBehaviour
         )
         {
+            var data = new Dictionary<string, Record>();
             using var stream = StorageFormat.OpenFile(filePath);
             try
             {
-                StorageFormat.Read(filePath, stream, _sections, data, keyLoadFailedBehaviour);
-                failure = null;
-                return true;
+                if (_history != null)
+                {
+                    var source = StorageMigrationRunner.Probe(filePath, stream, _history, _legacyRevision);
+                    if (source.Revision < _history.Current.Revision)
+                    {
+                        StorageMigrationRunner.Read(filePath, stream, _history, source, _legacyRevision, _sections, data);
+                        return data;
+                    }
+                }
+
+                StorageFormat.Read(
+                    filePath,
+                    stream,
+                    _sections,
+                    data,
+                    keyLoadFailedBehaviour,
+                    _history,
+                    _legacyRevision
+                );
+                return data;
             }
-            catch (Exception exception) when (exception is not KeyLoadFailedException)
+            catch
             {
-                Clear(data);
-                failure = exception as StorageFileCorruptedException ?? new StorageFileCorruptedException(filePath, exception.Message, exception);
-                return false;
+                Discard(data);
+                throw;
             }
         }
 
-        public void Clear(Dictionary<string, Record> data)
+        public void Discard(Dictionary<string, Record> data)
         {
+            foreach (var record in data.Values.Reverse())
+                MigrationCleanup.Try(() => _sections[record.TypeIndex].Discard(record));
             data.Clear();
-            for (var i = 0; i < _sections.Count; i++)
-            {
-                var section = _sections[i];
-                if (section != null)
-                    section.Count = 0;
-            }
         }
     }
 }

@@ -8,6 +8,6 @@ namespace Appegy.Storage
     {
         void Write(StorageSnapshot snapshot, bool waitForDisk);
 
-        bool Flush();
+        void FinishPending(bool publishPending);
     }
 }

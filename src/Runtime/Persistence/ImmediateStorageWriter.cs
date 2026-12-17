@@ -15,12 +15,11 @@ namespace Appegy.Storage
 
         public void Write(StorageSnapshot snapshot, bool waitForDisk)
         {
-            _file.Publish(snapshot);
+            _file.PublishAndRelease(snapshot);
         }
 
-        public bool Flush()
+        public void FinishPending(bool publishPending)
         {
-            return true;
         }
     }
 }

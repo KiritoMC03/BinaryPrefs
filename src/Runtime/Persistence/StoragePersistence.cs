@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using Debug = UnityEngine.Debug;
 
 // ReSharper disable once CheckNamespace
@@ -14,27 +13,22 @@ namespace Appegy.Storage
         private readonly StorageSerializer _serializer;
         private readonly IStorageWriter _writer;
 
-        public StoragePersistence(string filePath, IReadOnlyList<BinarySection> sections, bool saveOnBackgroundThread)
+        public StoragePersistence(
+            string filePath, IReadOnlyList<BinarySection> sections, bool saveOnBackgroundThread,
+            StorageSchemaHistory? history = null, int? legacyRevision = null)
         {
             _file = StorageFile.Of(filePath);
-            _serializer = new StorageSerializer(sections);
+            _serializer = new StorageSerializer(sections, history, legacyRevision);
             _writer = saveOnBackgroundThread ? new BackgroundStorageWriter(_file) : new ImmediateStorageWriter(_file);
         }
 
         public bool SaveJsonCopyForDebug { get; set; }
 
-        public void Load(Dictionary<string, Record> data, KeyLoadFailedBehaviour keyLoadFailedBehaviour, CorruptedFileBehaviour corruptedFileBehaviour)
+        public Dictionary<string, Record> Load(KeyLoadFailedBehaviour keyLoadFailedBehaviour, CorruptedFileBehaviour corruptedFileBehaviour)
         {
-            _serializer.Clear(data);
-
-            bool TryRead(string filePath, [NotNullWhen(false)] out StorageFileCorruptedException? failure)
-            {
-                return _serializer.TryDeserialize(filePath, data, keyLoadFailedBehaviour, out failure);
-            }
-
             try
             {
-                _file.Load(TryRead);
+                return _file.Load(path => _serializer.Deserialize(path, keyLoadFailedBehaviour));
             }
             catch (StorageFileCorruptedException exception)
             {
@@ -51,32 +45,34 @@ namespace Appegy.Storage
                         throw new UnexpectedEnumException(typeof(CorruptedFileBehaviour), corruptedFileBehaviour);
                 }
             }
+
+            return new Dictionary<string, Record>();
         }
+
+        public void Discard(Dictionary<string, Record> data) => _serializer.Discard(data);
 
         public void Save(Dictionary<string, Record> data, bool waitForDisk)
         {
-            _writer.Write(_serializer.Serialize(data), waitForDisk);
-            if (SaveJsonCopyForDebug)
-                SaveJsonCopy(data);
+            var json = SaveJsonCopyForDebug ? CreateJsonCopy(data) : null;
+            var snapshot = _serializer.Serialize(data);
+            _writer.Write(new StorageSnapshot(snapshot.Buffer, snapshot.Length, json), waitForDisk);
         }
 
-        public bool Flush()
+        public void FinishPending(bool publishPending)
         {
-            return _writer.Flush();
+            _writer.FinishPending(publishPending);
         }
 
-        private void SaveJsonCopy(IReadOnlyDictionary<string, Record> data)
+        private string? CreateJsonCopy(IReadOnlyDictionary<string, Record> data)
         {
             try
             {
-                if (data.Count == 0)
-                    _file.RemoveDebugJson();
-                else
-                    _file.WriteDebugJson(DebugJsonWriter.ToJson(data));
+                return data.Count == 0 ? string.Empty : DebugJsonWriter.ToJson(data);
             }
-            catch (Exception exception)
+            catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException))
             {
                 Debug.LogWarning($"Failed to save JSON debug copy of '{_file.Main}'. Reason: {exception.Message}");
+                return null;
             }
         }
     }

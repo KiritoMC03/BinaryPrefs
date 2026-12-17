@@ -22,8 +22,11 @@ namespace Appegy.Storage
 
         public abstract string TypeName { get; }
         public abstract IReadOnlyList<string> FallbackNames { get; }
-        public abstract Record ReadFrom(BinaryReader binaryReader, int typeIndex);
-        public abstract void WriteTo(BinaryWriter binaryWriter, Record record);
+        public abstract BinarySection CreateEmpty();
+        public abstract void RegisterInitialContract(StorageSchemaRevisionBuilder schema);
+        public abstract Record ReadFrom(BinaryReader binaryReader, int typeIndex, StorageSchema? schema = null);
+        public abstract void Discard(Record record);
+        public abstract void WriteTo(BinaryWriter binaryWriter, Record record, StorageSchema? schema = null);
 
         /// <summary> Creates a new record from an untyped value. </summary>
         /// <param name="value">The value to store. Must be of the type handled by this section.</param>
@@ -51,14 +54,28 @@ namespace Appegy.Storage
         public override string TypeName => Serializer.TypeName;
         public override IReadOnlyList<string> FallbackNames => Serializer.FallbackNames;
 
-        public override Record ReadFrom(BinaryReader binaryReader, int typeIndex)
+        public override BinarySection CreateEmpty() => new TypedBinarySection<T>(Serializer);
+
+        public override void RegisterInitialContract(StorageSchemaRevisionBuilder schema) =>
+            schema.AddType(TypeName, Serializer);
+
+        public override Record ReadFrom(BinaryReader binaryReader, int typeIndex, StorageSchema? schema = null)
         {
-            return new Record<T>(Serializer.ReadFrom(binaryReader), typeIndex);
+            var value = schema == null
+                ? Serializer.ReadFrom(binaryReader)
+                : Serializer.ReadFrom(new StorageReader(binaryReader, schema));
+            return new Record<T>(value, typeIndex);
         }
 
-        public override void WriteTo(BinaryWriter binaryWriter, Record record)
+        public override void Discard(Record record) => Serializer.DiscardUnpublished(((Record<T>)record).Value);
+
+        public override void WriteTo(BinaryWriter binaryWriter, Record record, StorageSchema? schema = null)
         {
-            Serializer.WriteTo(binaryWriter, ((Record<T>)record).Value);
+            var value = ((Record<T>)record).Value;
+            if (schema == null)
+                Serializer.WriteTo(binaryWriter, value);
+            else
+                Serializer.WriteTo(new StorageWriter(binaryWriter, schema), value);
         }
 
         public override Record CreateRecord(object value, int typeIndex)

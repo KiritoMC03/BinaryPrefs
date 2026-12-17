@@ -47,6 +47,7 @@ namespace Appegy.Storage
         {
             private readonly string _filePath;
             private readonly List<BinarySection> _serializers = new();
+            private readonly Dictionary<Type, Action<StorageSchemaRevisionBuilder>> _collectionDeclarations = new();
             private bool _autoSave;
             private MissingKeyBehavior _missingKeyBehavior = MissingKeyBehavior.InitializeWithDefaultValue;
             private bool _saveJsonForDebug;
@@ -57,6 +58,22 @@ namespace Appegy.Storage
             internal Builder(string filePath)
             {
                 _filePath = filePath;
+            }
+
+            public StorageSchemaBuilder InitialSchema(string id, Action<StorageSchemaRevisionBuilder> configure)
+            {
+                if (configure is null)
+                    throw new ArgumentNullException(nameof(configure));
+
+                var declarations = _serializers.Select(section =>
+                    _collectionDeclarations.TryGetValue(section.Type, out var declare) ? declare : section.RegisterInitialContract
+                ).ToArray();
+                return new StorageSchemaBuilder(id, schema =>
+                {
+                    foreach (var declare in declarations)
+                        declare(schema);
+                    configure(schema);
+                });
             }
 
             /// <summary> Enables automatic saving of changes to the storage. </summary>
@@ -115,7 +132,7 @@ namespace Appegy.Storage
             }
 
             /// <summary> Specifies the behavior when neither the storage file nor its backup can be read on load. </summary>
-            /// <remarks> In every mode the unreadable files are removed, so the next load starts clean. An error while the file is opened is not a corrupted file: it always reaches the caller and leaves the files untouched. </remarks>
+            /// <remarks> Opening storage preserves the files. Access errors reach the caller independently of this setting. </remarks>
             /// <param name="behavior">The corrupted file behavior.</param>
             /// <returns>The current <see cref="Builder"/> instance for method chaining.</returns>
             public Builder SetCorruptedFileBehaviour(CorruptedFileBehaviour behavior)
@@ -215,7 +232,10 @@ namespace Appegy.Storage
                 if (_serializers.FirstOrDefault(c => c is TypedBinarySection<T>) is not TypedBinarySection<T> section)
                     throw new CantSupportCollectionOfException(typeof(T));
 
-                return AddTypeSerializer(new CollectionTypeSerializer<T, ReactiveList<T>>(section.Serializer));
+                var codec = new CollectionTypeSerializer<T, ReactiveList<T>>(section.Serializer);
+                AddTypeSerializer(codec);
+                _collectionDeclarations.Add(typeof(ReactiveList<T>), schema => schema.SupportListsOf<T>(codec.TypeName, section.TypeName));
+                return this;
             }
 
             /// <summary> Adds support for sets of a specified type to the storage configuration. </summary>
@@ -227,7 +247,10 @@ namespace Appegy.Storage
                 if (_serializers.FirstOrDefault(c => c is TypedBinarySection<T>) is not TypedBinarySection<T> section)
                     throw new CantSupportCollectionOfException(typeof(T));
 
-                return AddTypeSerializer(new CollectionTypeSerializer<T, ReactiveSet<T>>(section.Serializer));
+                var codec = new CollectionTypeSerializer<T, ReactiveSet<T>>(section.Serializer);
+                AddTypeSerializer(codec);
+                _collectionDeclarations.Add(typeof(ReactiveSet<T>), schema => schema.SupportSetsOf<T>(codec.TypeName, section.TypeName));
+                return this;
             }
 
             /// <summary> Adds support for dictionaries of specified key and value types to the storage configuration. </summary>
@@ -247,11 +270,11 @@ namespace Appegy.Storage
                     keySection.Serializer,
                     valueSection.Serializer
                 );
-                return AddTypeSerializer(
-                    new CollectionTypeSerializer<KeyValuePair<TKey, TValue>, ReactiveDictionary<TKey, TValue>>(
-                        kvSerializer
-                    )
-                );
+                var codec = new CollectionTypeSerializer<KeyValuePair<TKey, TValue>, ReactiveDictionary<TKey, TValue>>(kvSerializer);
+                AddTypeSerializer(codec);
+                _collectionDeclarations.Add(typeof(ReactiveDictionary<TKey, TValue>), schema =>
+                    schema.SupportDictionariesOf<TKey, TValue>(codec.TypeName, keySection.TypeName, valueSection.TypeName));
+                return this;
             }
 
             /// <summary> Builds and returns the configured <see cref="BinaryStorage" /> instance. </summary>
@@ -262,12 +285,37 @@ namespace Appegy.Storage
             /// <exception cref="KeyLoadFailedException"> A key failed to load and <paramref name="keyLoadFailedBehaviour"/> is <see cref="KeyLoadFailedBehaviour.ThrowException"/>. </exception>
             public BinaryStorage Build(KeyLoadFailedBehaviour keyLoadFailedBehaviour = KeyLoadFailedBehaviour.IgnoreWithWarning)
             {
-                var storage = new BinaryStorage(_filePath, _serializers, _saveOnBackgroundThread);
-                storage.AutoSave = _autoSave;
+                var sections = _serializers.Select(section => section.CreateEmpty()).ToArray();
+                return BuildStorage(sections, keyLoadFailedBehaviour, null, null);
+            }
+
+            public BinaryStorage Build(
+                StorageSchemaHistory history,
+                int? legacyRevision = null,
+                Action<StorageBindings>? configureBindings = null,
+                KeyLoadFailedBehaviour keyLoadFailedBehaviour = KeyLoadFailedBehaviour.ThrowException)
+            {
+                if (history is null)
+                    throw new ArgumentNullException(nameof(history));
+                if (legacyRevision is { } revision && (revision < 1 || revision > history.Current.Revision))
+                    throw new ArgumentOutOfRangeException(nameof(legacyRevision));
+
+                var bindings = new StorageBindings(history.Current);
+                configureBindings?.Invoke(bindings);
+                return BuildStorage(bindings.Build(), keyLoadFailedBehaviour, history, legacyRevision);
+            }
+
+            private BinaryStorage BuildStorage(
+                IReadOnlyList<BinarySection> sections, KeyLoadFailedBehaviour keyLoadFailedBehaviour,
+                StorageSchemaHistory? history, int? legacyRevision)
+            {
+                ThrowIfFilePathLocked(_filePath);
+                var storage = new BinaryStorage(_filePath, sections, _saveOnBackgroundThread, history, legacyRevision);
                 storage.SaveJsonCopyForDebug = _saveJsonForDebug;
                 storage.MissingKeyBehavior = _missingKeyBehavior;
                 storage.TypeMismatchBehaviour = _typeMismatchBehaviour;
                 storage.LoadDataFromDisk(keyLoadFailedBehaviour, _corruptedFileBehaviour);
+                storage.AutoSave = _autoSave;
                 LockFilePathInEditor(_filePath);
                 return storage;
             }

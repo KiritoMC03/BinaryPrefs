@@ -172,11 +172,103 @@ The change is serialized on your thread and handed to a shared background writer
 
 Writes are atomic: the data goes to a `.tmp` file first, is flushed to the disk, and only then replaces the storage file. The previous save stays next to it as a `.bak` file. A process killed in the window between the change and the write loses only the last change.
 
-On load, if the storage file cannot be read, the storage takes the `.bak` file instead, and if a save was stopped while the files were being swapped, it takes the `.tmp` file. When nothing can be read, [CorruptedFileBehaviour](#corruptedfilebehaviour) decides what happens.
+On load, physical corruption allows recovery from `.bak`. If the main file is missing and a backup exists, the interrupted publication in `.tmp` is checked first. Recovery loads the selected data in memory and preserves the files until a save. The first save after loading from `.bak` preserves that backup.
+
+### Opening versioned storage
+
+The original parameterless `Build()` and `Build(KeyLoadFailedBehaviour)` continue to read and write the legacy format. Pass a schema history to opt in to versioned files. Set `legacyRevision` when you know which revision describes the unversioned files at this path.
+
+```csharp
+var builder = BinaryStorage.Construct(path).AddPrimitiveTypes();
+var history = builder.InitialSchema("profiles", schema => schema
+        .AddType("profile", ProfileV1Serializer.Shared)
+        .SupportListsOf<ProfileV1>("profile-list", "profile"))
+    .UpgradeSchema(2, schema => schema
+        .UpgradeType("profile", ProfileV2Serializer.Shared, ProfileV1ToV2.Shared))
+    .Build();
+
+using var storage = builder.Build(history, legacyRevision: 1);
+var profiles = storage.GetListOf<ProfileV2>("profiles");
+```
+
+`InitialSchema` imports the serializers and standard collections already configured on the builder. Imported contract IDs are their existing serializer names. To upgrade a previously unversioned type, use its imported ID with `UpgradeType`. If you declare its original contract explicitly and the original serializer name differs, include that name in the historical codec's `FallbackNames`. Collection aliases are derived from the element aliases. When the key or value contract of a dictionary changes, register its new closed generic pair with `SupportDictionariesOf` in the same revision.
+
+For compact declarations, override `TypeName` in each version's serializer to return the same stable family ID. For example, both profile serializers can return `"profile"`.
+
+```csharp
+var history = builder.InitialSchema("profiles", schema => schema
+        .AddType(ProfileV1Serializer.Shared)
+        .SupportListsOf<ProfileV1>()
+        .SupportDictionariesOf<ulong, ProfileV1>())
+    .UpgradeSchema(2, schema => schema
+        .UpgradeType(ProfileV2Serializer.Shared, ProfileV1ToV2.Shared)
+        .SupportDictionariesOf<ulong, ProfileV2>())
+    .Build();
+```
+
+The inferred overloads resolve dependencies by CLR type when applying each schema revision, using contracts declared up to that operation. They preserve the resolved contract IDs in the resulting shapes. Dependencies must already be declared, and each type must resolve unambiguously. `SupportListsOf<T>()` uses `<elementId>.list`, `SupportSetsOf<T>()` uses `<elementId>.set`, and `SupportDictionariesOf<TKey, TValue>()` uses `dictionary<keyId,valueId>` as their default IDs. Pass an explicit collection ID to retain the identity of a collection from an existing schema, for example `SupportListsOf<ProfileV1>("profile-list")`. The ID of a dictionary must stay the same when re-registering it after a type upgrade. Explicit contract-ID overloads remain available for historical codecs with different serializer names. These registration conveniences produce the same schema fingerprints as the equivalent explicit declarations.
+
+The current schema supplies the default runtime codecs. `BindList`, `BindSet` and `BindDictionary` resolve their element codecs after all bindings have been registered. Use `configureBindings` to replace a codec with a compatible runtime adapter. For example, when the runtime model is `Profile` and the schema stores `ProfileV2`:
+
+```csharp
+using var storage = builder.Build(history, legacyRevision: 1, configureBindings: bindings => bindings
+    .Bind("profile", ProfileV2Serializer.Shared.BindCurrent<Profile>(ToRuntime, ToContract))
+    .BindList<Profile>("profile-list"));
+```
+
+Opening leaves the file intact. The next explicit save or auto-save after a change writes the latest schema. Newer, foreign and unsupported schemas raise `StorageCompatibilityException`. Failed migrations raise `StorageMigrationException`. Neither failure triggers backup recovery or reset. Versioned builds default to throwing on key read errors. Use a separate save path for versions of an application that predate recognition of versioned files.
+
+Versioned files verify a SHA-256 fingerprint of the declared contract IDs, contract versions and section layout. CLR names are excluded. Assign separate stable identities with `WithRevisionIdentity(revision, identity)` when branches share a revision number and change a codec's wire behavior under the same contract ID and version. Preserve each identity in history.
+
+### Container codecs
+
+Declare a container and its sections in the schema. Bind the current adapter to the resulting schema. For example, when `metadata`, `id`, and `item` are already registered contracts:
+
+```csharp
+schema.DeclareContainer<Inventory>("inventory", "metadata")
+    .AddShape("items", StorageShapeKind.Dictionary, "item", "id", containerId: "inventory");
+
+using var storage = builder.Build(history, configureBindings: bindings =>
+    bindings.AddContainer("inventory", inventoryAdapter, sections =>
+        sections.AddDictionary("items", root => root.Items)));
+```
+
+Container roots and read contexts must be reference types. Register the header and section contracts before declaring their use. `AddShape` declares a section inside a container. Use `DeclareContainer` and the collection registration methods for root contracts. `AddDictionary` expects a `Dictionary<TKey, TValue>` with default key equality. Use `AddKeyedCollection` for custom implementations. Keys must be non-null and unique under default equality.
+
+Typed declarations remove the need to repeat the header, key and value contract IDs:
+
+```csharp
+schema.DeclareContainer<Inventory, InventoryMetadata>("inventory")
+    .AddDictionarySection<ulong, Item>("items", "inventory");
+```
+
+Use `AddValueSection<T>` and `AddListSection<T>` for the other section kinds. Each of these methods accepts an optional `required` flag. For custom dictionary adapters, `sections.AddKeyedCollection(adapter)` resolves the unique section with the adapter's key and value contract IDs. If several sections share those contracts, use the overload that takes the section ID. `StorageSchema.GetContract<T>()` exposes the contract for a type in that revision.
+
+`ReadHeader` takes ownership of the decoded header on success and returns a context that the codec disposes. On failure it releases any context it has allocated. A section adapter takes ownership of a decoded item when its insertion succeeds. `AbortRead` releases the unpublished root and its accepted values. Use `CompleteRead` to validate references after all sections have loaded, since their order in the file may vary.
+
+`AddValueInto` fills an existing object. Its read callback consumes the same payload as the declared value codec. A missing optional section leaves the value created by the root factory in place. When a list or dictionary section is present, its contents replace the factory defaults, even if the saved collection is empty.
+
+New versioned records and container payloads use offsets relative to the start of their payload for both reading and writing. Built-in collections and keyed or list sections support up to 1,000,000 elements each and 4,000,000 elements in total per file. A file supports up to 65,536 serializer slots and 1,000,000 records. Each metadata string, including a key, may occupy up to 1 MiB in strict UTF-8. Duplicate dictionary keys fail the open operation even when key read errors are normally skipped.
+
+### Structural migrations
+
+Container sections support values, lists and dictionaries, including custom keyed collections. Set sections and contracts that use containers as payloads are rejected at build time. In a migration, use `EnsureSection` before filling an optional list or dictionary that might be absent. `SetValue` creates a declared scalar section on first assignment. Creating a new container record from other records during migration is unsupported.
+
+The initial revision only declares the schema. Register `Migrate(IStorageMigration)` and `MigrateContainer(id, IContainerMigration)` within `UpgradeSchema`. Call them before a type upgrade or section removal when they need the earlier values. Container operations run once for each record of that container contract. Use a storage operation to read or change several records together.
+
+Migration contexts expose the types in effect at that step. They exist for the duration of opening an older file. Treat values returned by the contexts as borrowed. In particular, a migration that retains a reference owned by an older value must arrange for that reference to remain valid when the older value is discarded. Values added to a table become owned by the opening attempt when insertion succeeds. Container header and row ownership pass to an adapter after successful insertion. `AddValueInto` accepts an optional `migrateInto` callback for direct copying into the current object.
+
+When an upgraded value takes over the old value's resources, pass `transferOwnership: true` to `UpgradeType`, `Replace` (same scalar contract), `SetHeader` or `SetValue`. This includes copying a struct with a native handle. The new owner must release those resources. By default the old value is discarded unless the same object reference is returned.
+
+Each successful `BindCurrent` conversion takes ownership of its input. Pass `discardUnpublished` to release a converted value if loading fails later. By default a value assignable to the source type uses its codec's cleanup. Other values use `IDisposable` when available. Register bindings in `configureBindings` and keep historical codecs in the schema.
+
+Set `MinimumSupportedRevision` on the schema builder to reject older files before reading their values. An unsuccessful transition reports `StorageMigrationException` and preserves the file.
+
+Current files load directly into working values. Older revisions use temporary migration tables, apply the registered operations in order, and then populate the working values through the current adapters.
 
 Need to apply many changes as a single write? Wrap them in a [change scope](#batch-changes) - auto-save then fires once, when the scope ends.
 
-If you prefer full manual control, skip `EnableAutoSaveOnChange` and persist yourself. `Save()` blocks until the data has actually reached the disk - it writes the file on your thread rather than queueing behind the background writer:
+If you prefer full manual control, skip `EnableAutoSaveOnChange` and persist yourself. If an explicit save fails, call `Save()` again to retry. Closing a manual storage only flushes any previously queued background write. `Save()` blocks until the data has actually reached the disk - it writes the file on your thread rather than queueing behind the background writer:
 
 ```csharp
 storage.Save();
@@ -201,7 +293,7 @@ storage.OnKeyRemoved += key => Debug.Log($"Removed: {key}");
 
 ## Nested storage
 
-`CreateChild` returns an `IBinaryStorage` view scoped under a prefix, useful for grouping keys (e.g. per player or per feature) while sharing one file:
+Child prefixes cannot contain the reserved separator `->`. `CreateChild` returns an `IBinaryStorage` view scoped under a prefix, useful for grouping keys (e.g. per player or per feature) while sharing one file:
 
 ```csharp
 IBinaryStorage player1 = storage.CreateChild("player1");
@@ -232,7 +324,7 @@ Passed to `Build`; controls what happens when a key fails to deserialize on load
 
 <!-- omit from toc -->
 ### CorruptedFileBehaviour
-Controls what `Build` does when neither the storage file nor its backup can be read. In every mode the unreadable files are removed, so the next start is clean. An error on opening the file (no access, the file is locked) is not a corrupted file: it always reaches the caller and the files stay.
+Controls how `Build` responds to physical corruption when no recovery candidate can be loaded. Reset modes start with empty data in memory and preserve the original files on open. Access, compatibility and migration errors reach the caller independently of this setting.
 - `ThrowException` - throw a `StorageFileCorruptedException`.
 - `ResetToEmpty` - start with an empty storage.
 - `ResetToEmptyWithError` - start with an empty storage and log the exception (default).

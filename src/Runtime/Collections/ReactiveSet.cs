@@ -17,6 +17,12 @@ namespace Appegy.Storage
         public void ExceptWith(IEnumerable<T> other)
         {
             ThrowIfDisposed();
+            if (ReferenceEquals(other, this))
+            {
+                Clear();
+                return;
+            }
+
             var count = Count;
             _set.ExceptWith(other);
             if (Count != count)
@@ -35,10 +41,17 @@ namespace Appegy.Storage
         public void SymmetricExceptWith(IEnumerable<T> other)
         {
             ThrowIfDisposed();
-            var count = Count;
-            _set.SymmetricExceptWith(other);
-            if (Count != count)
-                SetDirty();
+            if (ReferenceEquals(other, this))
+            {
+                Clear();
+                return;
+            }
+
+            var changes = new HashSet<T>(other, _set.Comparer);
+            if (changes.Count == 0)
+                return;
+            _set.SymmetricExceptWith(changes);
+            SetDirty();
         }
 
         public void UnionWith(IEnumerable<T> other)

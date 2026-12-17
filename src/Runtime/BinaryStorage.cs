@@ -16,7 +16,7 @@ namespace Appegy.Storage
         private readonly StoragePersistence _persistence;
         private readonly IReadOnlyList<BinarySection> _supportedTypes;
         private readonly Dictionary<Type, int> _sectionIndexByType;
-        private readonly Dictionary<string, Record> _data = new();
+        private Dictionary<string, Record> _data = new();
         private readonly Dictionary<IReactiveCollection, string> _collections = new();
         private readonly Action _decreaseCounter;
         private int _changeScopeCounter;
@@ -27,7 +27,8 @@ namespace Appegy.Storage
         /// <param name="supportedTypes">The list of supported types for storage.</param>
         /// <param name="saveOnBackgroundThread">Whether the storage file is written on a background thread.</param>
         internal BinaryStorage
-            (string storageFilePath, IReadOnlyList<BinarySection> supportedTypes, bool saveOnBackgroundThread)
+            (string storageFilePath, IReadOnlyList<BinarySection> supportedTypes, bool saveOnBackgroundThread,
+                StorageSchemaHistory? history = null, int? legacyRevision = null)
         {
             _storageFilePath = storageFilePath;
             _supportedTypes = supportedTypes;
@@ -35,7 +36,7 @@ namespace Appegy.Storage
             for (var i = 0; i < supportedTypes.Count; i++)
                 _sectionIndexByType[supportedTypes[i].Type] = i;
             _decreaseCounter = DecreaseCounter;
-            _persistence = new StoragePersistence(storageFilePath, supportedTypes, saveOnBackgroundThread);
+            _persistence = new StoragePersistence(storageFilePath, supportedTypes, saveOnBackgroundThread, history, legacyRevision);
         }
 
         /// <summary> Gets or sets a value indicating whether data should be saved automatically. </summary>
@@ -126,7 +127,7 @@ namespace Appegy.Storage
             var record = GetRecord(key);
             if (record == null)
             {
-                AddRawRecord(key, value, valueType);
+                AddRawRecord(key, value, RequireSection(valueType));
                 return true;
             }
 
@@ -145,11 +146,8 @@ namespace Appegy.Storage
                 return false;
             }
 
-            using (new ChangeScope(this))
-            {
-                RemoveRecord(key);
-                AddRawRecord(key, value, valueType);
-            }
+            var index = RequireSection(valueType);
+            ReplaceRecord(key, record, _supportedTypes[index].CreateRecord(value, index));
             return true;
         }
 
@@ -259,11 +257,8 @@ namespace Appegy.Storage
                 return false;
             }
 
-            using (new ChangeScope(this))
-            {
-                RemoveRecord(key);
-                AddRecord(key, value);
-            }
+            var index = RequireSection(typeof(T));
+            ReplaceRecord(key, record, new Record<T>(value, index));
             return true;
         }
 
@@ -307,9 +302,7 @@ namespace Appegy.Storage
         public virtual int RemoveAll()
         {
             ThrowIfDisposed();
-            var count = _data.Count;
-            RemoveAllRecords();
-            return count;
+            return Remove(_ => true);
         }
 
         /// <summary> Saves the current data to disk and waits until it is there. </summary>
@@ -477,10 +470,7 @@ namespace Appegy.Storage
         /// <exception cref="ObjectDisposedException">Thrown if the storage is disposed.</exception>
         private Record<T> AddRecord<T>(string key, T value)
         {
-            var typeIndex = IndexOfSection<T>();
-            if (typeIndex == -1)
-                throw new UnregisteredTypeException(typeof(T));
-
+            var typeIndex = RequireSection(typeof(T));
             if (_supportedTypes[typeIndex] is not TypedBinarySection<T> section)
                 throw new InvalidOperationException($"Type {typeof(T)} is not supported");
 
@@ -496,22 +486,27 @@ namespace Appegy.Storage
         /// <summary> Adds a new record with the specified key and untyped value. </summary>
         /// <param name="key">The key to add the record for.</param>
         /// <param name="value">The value to add.</param>
-        /// <param name="valueType">The runtime type of the value.</param>
+        /// <param name="typeIndex">The registered section index.</param>
         /// <exception cref="UnregisteredTypeException">Thrown if the type is not registered.</exception>
-        private void AddRawRecord(string key, object value, Type valueType)
+        private void AddRawRecord(string key, object value, int typeIndex)
         {
-            var typeIndex = IndexOfSection(valueType);
-            if (typeIndex == -1)
-                throw new UnregisteredTypeException(valueType);
-
             var section = _supportedTypes[typeIndex];
-            if (section == null)
-                throw new InvalidOperationException($"Type {valueType} is not supported");
 
             var record = section.CreateRecord(value, typeIndex);
             section.Count++;
             _data.Add(key, record);
             MarkChanged();
+            OnKeyAdded(key);
+        }
+
+        private void ReplaceRecord(string key, Record previous, Record replacement)
+        {
+            UntrackCollectionOf(previous);
+            _supportedTypes[previous.TypeIndex].Count--;
+            _data[key] = replacement;
+            _supportedTypes[replacement.TypeIndex].Count++;
+            MarkChanged();
+            OnKeyRemoved(key);
             OnKeyAdded(key);
         }
 
@@ -554,29 +549,6 @@ namespace Appegy.Storage
             return true;
         }
 
-        /// <summary> Removes all records from the storage. </summary>
-        /// <exception cref="ObjectDisposedException">Thrown if the storage is disposed.</exception>
-        private void RemoveAllRecords()
-        {
-            using (new ChangeScope(this))
-            {
-                foreach (var record in _data.Values)
-                {
-                    UntrackCollectionOf(record);
-                }
-                _data.Clear();
-                for (var i = 0; i < _supportedTypes.Count; i++)
-                {
-                    var section = _supportedTypes[i];
-                    if (section == null)
-                        throw new InvalidOperationException($"Section at index {i} is not supported (null)");
-
-                    section.Count = 0;
-                }
-                MarkChanged();
-            }
-        }
-
         #endregion
 
         #region Private methods
@@ -587,6 +559,12 @@ namespace Appegy.Storage
         private Record? GetRecord(string key)
         {
             return _data.GetValueOrDefault(key);
+        }
+
+        private int RequireSection(Type type)
+        {
+            var index = IndexOfSection(type);
+            return index < 0 ? throw new UnregisteredTypeException(type) : index;
         }
 
         private int IndexOfSection<T>()
@@ -706,15 +684,21 @@ namespace Appegy.Storage
             if (IsDisposed)
                 return;
 
-            if (AutoSave && (_hasUnsavedChanges || !_persistence.Flush()))
+            try
             {
-                SaveDataOnDisk(true);
+                var save = AutoSave && _hasUnsavedChanges;
+                _persistence.FinishPending(publishPending: !save);
+                if (save)
+                    SaveDataOnDisk(true);
             }
-            else if (!AutoSave)
+            finally
             {
-                _persistence.Flush();
+                ReleaseStorage();
             }
+        }
 
+        private void ReleaseStorage()
+        {
             foreach (var record in _data.Values)
             {
                 UntrackCollectionOf(record);
@@ -746,11 +730,24 @@ namespace Appegy.Storage
         private void LoadDataFromDisk(KeyLoadFailedBehaviour keyLoadFailedBehaviour, CorruptedFileBehaviour corruptedFileBehaviour)
         {
             ThrowIfDisposed();
-            _persistence.Load(_data, keyLoadFailedBehaviour, corruptedFileBehaviour);
-            foreach (var pair in _data)
+            var data = _persistence.Load(keyLoadFailedBehaviour, corruptedFileBehaviour);
+            try
             {
-                TrackCollectionOf(pair.Value, pair.Key);
+                foreach (var pair in data)
+                    TrackCollectionOf(pair.Value, pair.Key);
             }
+            catch
+            {
+                foreach (var collection in _collections.Keys)
+                    collection.OnChanged -= ReactiveCollectionChanged;
+                _collections.Clear();
+                _persistence.Discard(data);
+                throw;
+            }
+
+            foreach (var record in data.Values)
+                _supportedTypes[record.TypeIndex].Count++;
+            _data = data;
         }
 
         /// <summary> Saves the data from memory to disk. </summary>

@@ -22,7 +22,6 @@ namespace Appegy.Storage
         private bool _isScheduled;
 
         private StorageSnapshot? _pending;
-        private bool _lastWriteFailed;
 
         public BackgroundStorageWriter(StorageFile file)
         {
@@ -36,19 +35,38 @@ namespace Appegy.Storage
                 Schedule(snapshot);
                 return;
             }
-            TakePending(out _)?.Release();
-            _file.Publish(snapshot);
+            TakePending()?.Release();
+            _file.PublishAndRelease(snapshot);
         }
 
-        public bool Flush()
+        public void FinishPending(bool publishPending)
         {
-            var pending = TakePending(out var lastWriteFailed);
-            if (pending == null)
+            if (TakePending() is not { } pending)
+                return;
+            if (publishPending)
+                _file.PublishAndRelease(pending);
+            else
+                pending.Release();
+        }
+
+        private void PublishPending(StorageSnapshot snapshot)
+        {
+            try
             {
-                return !lastWriteFailed;
+                _file.Publish(snapshot);
             }
-            _file.Publish(pending.Value);
-            return true;
+            catch
+            {
+                lock (_lock)
+                {
+                    if (_pending == null)
+                        _pending = snapshot;
+                    else
+                        snapshot.Release();
+                }
+                throw;
+            }
+            snapshot.Release();
         }
 
         private void Schedule(StorageSnapshot snapshot)
@@ -56,26 +74,32 @@ namespace Appegy.Storage
             StorageSnapshot? replaced;
             lock (_lock)
             {
-                replaced = _pending;
-                _pending = snapshot;
                 if (!_isScheduled)
                 {
-                    _isScheduled = true;
-                    EnsureThreadStarted();
-                    _scheduled.Add(this);
+                    try
+                    {
+                        EnsureThreadStarted();
+                        _scheduled.Add(this);
+                        _isScheduled = true;
+                    }
+                    catch
+                    {
+                        snapshot.Release();
+                        throw;
+                    }
                 }
+                replaced = _pending;
+                _pending = snapshot;
             }
             replaced?.Release();
         }
 
-        private StorageSnapshot? TakePending(out bool lastWriteFailed)
+        private StorageSnapshot? TakePending()
         {
             lock (_lock)
             {
                 while (_isPublishing)
                     Monitor.Wait(_lock);
-                lastWriteFailed = _lastWriteFailed;
-                _lastWriteFailed = false;
                 var pending = _pending;
                 _pending = null;
                 return pending;
@@ -95,21 +119,18 @@ namespace Appegy.Storage
                 _isPublishing = true;
             }
 
-            var failed = false;
             try
             {
-                _file.Publish(snapshot);
+                PublishPending(snapshot);
             }
             catch (Exception exception)
             {
-                failed = true;
                 Debug.LogError($"Failed to save storage '{_file.Main}'. Reason: {exception.Message}");
             }
             finally
             {
                 lock (_lock)
                 {
-                    _lastWriteFailed = failed;
                     _isPublishing = false;
                     Monitor.PulseAll(_lock);
                 }
@@ -118,14 +139,13 @@ namespace Appegy.Storage
 
         private static void EnsureThreadStarted()
         {
-            if (_thread != null)
-                return;
             lock (_threadLock)
             {
                 if (_thread != null)
                     return;
-                _thread = new Thread(WriteLoop) { Name = ThreadName, IsBackground = true };
-                _thread.Start();
+                var thread = new Thread(WriteLoop) { Name = ThreadName, IsBackground = true };
+                thread.Start();
+                _thread = thread;
             }
         }
 

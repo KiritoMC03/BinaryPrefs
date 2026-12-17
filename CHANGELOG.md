@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When opening data recovered from `.tmp`, the next save stages the new bytes separately and keeps the recovered data available until publication.
+- Reject duplicate set elements and string lengths past the record boundary.
+- Verify schema fingerprints based on stable contract IDs, versions and section layouts.
+
+### Added
+- Opt-in versioned files through `BinaryStorage.Builder.Build(StorageSchemaHistory, …)`, with stable contract IDs, runtime bindings, and an explicit source revision for legacy files.
+- Ordered migrations for values, standard collections and custom containers.
+
+### Changed
+- Opening saved data preserves the main, backup and temporary files. Compatibility and migration failures are reported separately from physical corruption.
+- Existing builder calls keep the legacy file format. Versioned files are upgraded on the next save.
+
 ## [1.2.1] - 2026-10-06
 
 ### Added

@@ -20,6 +20,8 @@ namespace Appegy.Storage
 
         public NestedBinaryStorage(IBinaryStorage root, string prefix)
         {
+            if (prefix == null || prefix.Contains("->"))
+                throw new ArgumentException("Expected a prefix without '->'.", nameof(prefix));
             _prefix = $"__{prefix}->";
             _root = root;
         }

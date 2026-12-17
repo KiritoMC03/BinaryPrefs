@@ -6,9 +6,15 @@ using System.IO;
 namespace Appegy.Storage.Serializers
 {
     public class EnumTypeSerializer<TEnum, TNumber> : TypeSerializer<TEnum>
-        where TEnum : unmanaged where TNumber : unmanaged, IEquatable<TNumber>
+        where TEnum : unmanaged, Enum where TNumber : unmanaged, IEquatable<TNumber>
     {
         private readonly TypeSerializer<TNumber> _numberType;
+
+        static EnumTypeSerializer()
+        {
+            if (Enum.GetUnderlyingType(typeof(TEnum)) != typeof(TNumber))
+                throw new InvalidOperationException($"Invalid underlying type '{typeof(TNumber)}' for '{typeof(TEnum)}'.");
+        }
 
         public EnumTypeSerializer(TypeSerializer<TNumber> numberType, bool useFullName)
         {

@@ -1,9 +1,9 @@
 #nullable enable
 
+using System;
 using System.Collections.Concurrent;
-using System.Diagnostics.CodeAnalysis;
+using System.Collections.Generic;
 using System.IO;
-using System.Runtime.ExceptionServices;
 using System.Text;
 
 // ReSharper disable once CheckNamespace
@@ -12,6 +12,7 @@ namespace Appegy.Storage
     internal sealed class StorageFile
     {
         internal const string TempFileExtension = ".tmp";
+        private const string RecoveryWriteExtension = ".tmp.publish";
         internal const string BackupFileExtension = ".bak";
         internal const string DebugJsonFileExtension = ".json";
 
@@ -26,6 +27,8 @@ namespace Appegy.Storage
         public readonly string Temp;
 
         private readonly object _publishGate = new();
+        private bool _preserveBackup;
+        private bool _recoveredFromTemp;
 
         private StorageFile(string mainFilePath)
         {
@@ -47,28 +50,43 @@ namespace Appegy.Storage
                 ?? throw new FileNotFoundException(filePath);
         }
 
-        public void Publish(StorageSnapshot snapshot)
+        public void PublishAndRelease(StorageSnapshot snapshot)
         {
             try
             {
-                lock (_publishGate)
-                {
-                    if (snapshot.Buffer == null)
-                    {
-                        RemoveFiles();
-                        return;
-                    }
-
-                    WriteTemp(snapshot.Buffer, snapshot.Length);
-                    if (File.Exists(Main))
-                        File.Replace(Temp, Main, Backup);
-                    else
-                        File.Move(Temp, Main);
-                }
+                Publish(snapshot);
             }
             finally
             {
                 snapshot.Release();
+            }
+        }
+
+        public void Publish(StorageSnapshot snapshot)
+        {
+            lock (_publishGate)
+            {
+                if (snapshot.Buffer == null)
+                {
+                    RemoveFiles();
+                    PublishDebugJson(snapshot.DebugJson);
+                    return;
+                }
+
+                var pendingPath = _recoveredFromTemp ? Main + RecoveryWriteExtension : Temp;
+                WriteTemp(pendingPath, snapshot.Buffer, snapshot.Length);
+                if (_recoveredFromTemp)
+                {
+                    File.Move(Temp, Main);
+                    _recoveredFromTemp = false;
+                }
+
+                if (File.Exists(Main))
+                    File.Replace(pendingPath, Main, _preserveBackup ? null : Backup);
+                else
+                    File.Move(pendingPath, Main);
+                _preserveBackup = false;
+                PublishDebugJson(snapshot.DebugJson);
             }
         }
 
@@ -77,6 +95,23 @@ namespace Appegy.Storage
             lock (_publishGate)
             {
                 RemoveFiles();
+            }
+        }
+
+        private void PublishDebugJson(string? json)
+        {
+            if (json == null)
+                return;
+            try
+            {
+                if (json.Length == 0)
+                    RemoveDebugJson();
+                else
+                    WriteDebugJson(json);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                UnityEngine.Debug.LogWarning($"Failed to save JSON debug copy of '{Main}'. Reason: {exception.Message}");
             }
         }
 
@@ -91,45 +126,75 @@ namespace Appegy.Storage
             DeleteFileIfExists(DebugJson);
         }
 
-        public void Load(ReadAttempt tryRead)
+        public Dictionary<string, Record> Load(Func<string, Dictionary<string, Record>> read)
         {
             lock (_publishGate)
             {
-                if (!File.Exists(Main))
+                _preserveBackup = false;
+                _recoveredFromTemp = false;
+                StorageFileCorruptedException? failure = null;
+                var hasMain = ExistsForRead(Main);
+                var first = hasMain ? Main : Temp;
+                var hasBackup = false;
+                var hasFirst = hasMain;
+                if (!hasMain)
                 {
-                    if (!File.Exists(Temp) || !File.Exists(Backup))
-                    {
-                        return;
-                    }
-                    File.Move(Temp, Main);
+                    hasBackup = ExistsForRead(Backup);
+                    hasFirst = hasBackup && ExistsForRead(Temp);
                 }
 
-                if (tryRead(Main, out var failure))
-                {
-                    DeleteFileIfExists(Temp);
-                    return;
-                }
+                if (hasFirst && TryRead(first, read, ref failure) is { } primary)
+                    return primary;
 
-                if (File.Exists(Backup))
-                {
-                    File.Replace(Backup, Main, null);
-                    if (tryRead(Main, out _))
-                    {
-                        DeleteFileIfExists(Temp);
-                        return;
-                    }
-                }
+                if ((hasMain ? ExistsForRead(Backup) : hasBackup)
+                 && TryRead(Backup, read, ref failure) is { } backup)
+                    return backup;
 
-                DeleteFileIfExists(Main);
-                ExceptionDispatchInfo.Capture(failure).Throw();
+                return failure == null
+                    ? new Dictionary<string, Record>()
+                    : throw failure;
             }
         }
 
-        private void WriteTemp(byte[] buffer, int length)
+        private Dictionary<string, Record>? TryRead(
+            string path, Func<string, Dictionary<string, Record>> read, ref StorageFileCorruptedException? failure)
+        {
+            try
+            {
+                var data = read(path);
+                _preserveBackup = path == Backup;
+                _recoveredFromTemp = path == Temp;
+                return data;
+            }
+            catch (StorageFileCorruptedException exception)
+            {
+                failure ??= exception;
+                return null;
+            }
+        }
+
+        private static bool ExistsForRead(string path)
+        {
+            try
+            {
+                File.GetAttributes(path);
+                return true;
+            }
+            catch (FileNotFoundException)
+            {
+                return false;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return false;
+            }
+        }
+
+        private void WriteTemp(string path, byte[] buffer, int length)
         {
             EnsureDirectoryExists();
             using var stream = new FileStream(
-                Temp,
+                path,
                 FileMode.Create,
                 FileAccess.Write,
                 FileShare.None,
@@ -144,6 +209,9 @@ namespace Appegy.Storage
             DeleteFileIfExists(Backup);
             DeleteFileIfExists(Main);
             DeleteFileIfExists(Temp);
+            DeleteFileIfExists(Main + RecoveryWriteExtension);
+            _preserveBackup = false;
+            _recoveredFromTemp = false;
         }
 
         private void EnsureDirectoryExists()
@@ -159,7 +227,5 @@ namespace Appegy.Storage
                 File.Delete(filePath);
         }
 
-        internal delegate bool ReadAttempt
-            (string filePath, [NotNullWhen(false)] out StorageFileCorruptedException? failure);
     }
 }

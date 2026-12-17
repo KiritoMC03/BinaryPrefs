@@ -155,6 +155,25 @@ namespace Appegy.Storage
                     return;
             }
 
+            var track = !value.GetType().IsValueType;
+            if (depth >= MaxDepth || track && !visited.Add(value))
+            {
+                WriteString(builder, "<cycle or depth limit>");
+                return;
+            }
+            try
+            {
+                WriteComposite(builder, value, depth, visited);
+            }
+            finally
+            {
+                if (track)
+                    visited.Remove(value);
+            }
+        }
+
+        private static void WriteComposite(StringBuilder builder, object value, int depth, HashSet<object> visited)
+        {
             if (TryGetDictionaryEntries(value, out var entries))
             {
                 WriteEntries(
@@ -177,12 +196,11 @@ namespace Appegy.Storage
                 return;
             }
 
-            WriteReflected(
-                builder,
-                value,
-                depth,
-                visited
-            );
+            var members = CollectMembers(value.GetType(), value);
+            if (members.Count == 0)
+                WriteString(builder, value.ToString());
+            else
+                WriteEntries(builder, members, depth, visited);
         }
 
         private static void WriteEntries
@@ -243,43 +261,6 @@ namespace Appegy.Storage
                 first,
                 ']'
             );
-        }
-
-        private static void WriteReflected
-        (
-            StringBuilder builder,
-            object value,
-            int depth,
-            HashSet<object> visited
-        )
-        {
-            var type = value.GetType();
-            var isReference = !type.IsValueType;
-            if (depth >= MaxDepth || isReference && !visited.Add(value))
-            {
-                WriteString(builder, value.ToString());
-                return;
-            }
-            try
-            {
-                var members = CollectMembers(type, value);
-                if (members.Count == 0)
-                {
-                    WriteString(builder, value.ToString());
-                    return;
-                }
-                WriteEntries(
-                    builder,
-                    members,
-                    depth,
-                    visited
-                );
-            }
-            finally
-            {
-                if (isReference)
-                    visited.Remove(value);
-            }
         }
 
         private static List<KeyValuePair<string, object?>> CollectMembers(Type type, object value)

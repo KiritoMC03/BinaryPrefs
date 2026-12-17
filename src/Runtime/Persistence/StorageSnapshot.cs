@@ -9,11 +9,13 @@ namespace Appegy.Storage
     {
         public readonly byte[]? Buffer;
         public readonly int Length;
+        public readonly string? DebugJson;
 
-        public StorageSnapshot(byte[] buffer, int length)
+        public StorageSnapshot(byte[]? buffer, int length, string? debugJson = null)
         {
             Buffer = buffer;
             Length = length;
+            DebugJson = debugJson;
         }
 
         public static StorageSnapshot Empty => default(StorageSnapshot);

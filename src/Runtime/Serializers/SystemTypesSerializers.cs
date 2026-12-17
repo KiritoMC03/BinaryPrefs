@@ -30,26 +30,12 @@ namespace Appegy.Storage.Serializers
 
         public override void WriteTo(BinaryWriter writer, char value)
         {
-            const int size = sizeof(char);
-            var buffer = ArrayPool<byte>.Shared?.Rent(size) ?? new byte[size];
-            BitConverter.TryWriteBytes(buffer, value);
-            writer.Write(buffer, 0, size);
-            ArrayPool<byte>.Shared?.Return(buffer);
+            writer.Write((ushort)value);
         }
 
         public override char ReadFrom(BinaryReader reader)
         {
-            const int size = sizeof(char);
-            var buffer = ArrayPool<byte>.Shared?.Rent(size) ?? new byte[size];
-            var read = reader.BaseStream.Read(buffer, 0, size);
-            if (read != size)
-            {
-                ArrayPool<byte>.Shared?.Return(buffer);
-                throw new EndOfStreamException($"Expected {size} bytes for char but read {read}.");
-            }
-            var value = BitConverter.ToChar(buffer);
-            ArrayPool<byte>.Shared?.Return(buffer);
-            return value;
+            return (char)reader.ReadUInt16();
         }
     }
 
@@ -231,7 +217,7 @@ namespace Appegy.Storage.Serializers
 
     public class StringSerializer : EquatableTypeSerializerRef<string?>
     {
-        public static readonly Encoding Encoding = Encoding.UTF8;
+        public static readonly Encoding Encoding = StorageFormat.Utf8;
         public static StringSerializer Shared { get; } = new();
 
         public override string TypeName => "string";
@@ -248,12 +234,18 @@ namespace Appegy.Storage.Serializers
             }
             else
             {
-                var size = sizeof(int) + Encoding.GetByteCount(value);
+                var size = Encoding.GetByteCount(value);
                 var buffer = ArrayPool<byte>.Shared?.Rent(size) ?? new byte[size];
-                var bufferSize = Encoding.GetBytes(value, buffer);
-                writer.Write(bufferSize);
-                writer.Write(buffer, 0, bufferSize);
-                ArrayPool<byte>.Shared?.Return(buffer);
+                try
+                {
+                    var bufferSize = Encoding.GetBytes(value, buffer);
+                    writer.Write(bufferSize);
+                    writer.Write(buffer, 0, bufferSize);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared?.Return(buffer);
+                }
             }
         }
 
@@ -264,16 +256,31 @@ namespace Appegy.Storage.Serializers
                 return null;
             if (size == 0)
                 return string.Empty;
+            if (size < 0)
+                throw new InvalidDataException($"Invalid string length {size}.");
+
+            var stream = reader.BaseStream;
+            if (stream.CanSeek && size > stream.Length - stream.Position)
+                throw new EndOfStreamException($"String length {size} exceeds the remaining record size.");
+
             var buffer = ArrayPool<byte>.Shared?.Rent(size) ?? new byte[size];
-            var read = reader.BaseStream.Read(buffer, 0, size);
-            if (read != size)
+            try
+            {
+                var offset = 0;
+                while (offset < size)
+                {
+                    var read = stream.Read(buffer, offset, size - offset);
+                    if (read == 0)
+                        throw new EndOfStreamException($"Expected {size} bytes for string but read {offset}.");
+                    offset += read;
+                }
+
+                return Encoding.GetString(buffer, 0, size);
+            }
+            finally
             {
                 ArrayPool<byte>.Shared?.Return(buffer);
-                throw new EndOfStreamException($"Expected {size} bytes for string but read {read}.");
             }
-            var value = Encoding.GetString(buffer, 0, size);
-            ArrayPool<byte>.Shared?.Return(buffer);
-            return value;
         }
     }
 
