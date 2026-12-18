@@ -79,6 +79,7 @@ namespace Appegy.Storage
         public virtual T ReadFrom(StorageReader reader) => ReadFrom(reader.Binary);
         public virtual void WriteTo(StorageWriter writer, T value) => WriteTo(writer.Binary, value);
 
+        /// <summary>Creates a runtime codec using conversions between the stored model and a separate application type.</summary>
         public TypeSerializer<TRuntime> BindCurrent<TRuntime>(
             Func<T, TRuntime> fromContract,
             Func<TRuntime, T> toContract,

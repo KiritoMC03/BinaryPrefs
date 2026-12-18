@@ -3,10 +3,12 @@ using System.IO;
 
 namespace Appegy.Storage
 {
+    /// <summary>Reads nested values using the source schema.</summary>
     public sealed class StorageReader
     {
         private readonly StorageSchema _schema;
 
+        /// <summary>Provides binary access for primitive fields.</summary>
         public BinaryReader Binary { get; }
         internal StorageSchema Schema => _schema;
 
@@ -19,6 +21,7 @@ namespace Appegy.Storage
             _schema = schema;
         }
 
+        /// <summary>Reads a nested value using its registered codec.</summary>
         public T Read<T>()
         {
             if (!_schema.TryGetContract(typeof(T), out var contract)

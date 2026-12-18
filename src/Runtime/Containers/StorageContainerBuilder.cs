@@ -5,6 +5,7 @@ using Appegy.Storage.Serializers;
 
 namespace Appegy.Storage
 {
+    /// <summary>Binds the sections of a container to its runtime data.</summary>
     public sealed class StorageContainerBuilder<TRoot, TContext>
     {
         private sealed class DictionaryAdapter<TKey, TValue> : KeyedCollectionAdapter<TRoot, TContext, TKey, TValue>
@@ -64,6 +65,7 @@ namespace Appegy.Storage
             _containerId = containerId;
         }
 
+        /// <summary>Binds a section through a getter and a setter.</summary>
         public StorageContainerBuilder<TRoot, TContext> AddValue<T>(
             string id,
             Func<TRoot, T> get,
@@ -85,6 +87,7 @@ namespace Appegy.Storage
             );
         }
 
+        /// <summary>Loads a section into an existing object owned by the root.</summary>
         public StorageContainerBuilder<TRoot, TContext> AddValueInto<T>(
             string id,
             Func<TRoot, T> get,
@@ -133,6 +136,7 @@ namespace Appegy.Storage
             );
         }
 
+        /// <summary>Binds a section to a list owned by the root.</summary>
         public StorageContainerBuilder<TRoot, TContext> AddList<T>(
             string id,
             Func<TRoot, IList<T>> get
@@ -162,6 +166,7 @@ namespace Appegy.Storage
             );
         }
 
+        /// <summary>Binds a section to a dictionary with default key equality.</summary>
         public StorageContainerBuilder<TRoot, TContext> AddDictionary<TKey, TValue>(
             string id,
             Func<TRoot, IDictionary<TKey, TValue>> get
@@ -170,6 +175,7 @@ namespace Appegy.Storage
             return AddKeyedCollection(id, new DictionaryAdapter<TKey, TValue>(get));
         }
 
+        /// <summary>Binds a custom keyed collection. Supply a section ID when the key and value types match multiple sections.</summary>
         public StorageContainerBuilder<TRoot, TContext> AddKeyedCollection<TKey, TValue>(
             KeyedCollectionAdapter<TRoot, TContext, TKey, TValue> adapter
         )
@@ -200,6 +206,7 @@ namespace Appegy.Storage
             return AddKeyedCollection(match.Id, adapter);
         }
 
+        /// <summary>Binds a custom keyed collection. Supply a section ID when the key and value types match multiple sections.</summary>
         public StorageContainerBuilder<TRoot, TContext> AddKeyedCollection<TKey, TValue>(
             string id,
             KeyedCollectionAdapter<TRoot, TContext, TKey, TValue> adapter

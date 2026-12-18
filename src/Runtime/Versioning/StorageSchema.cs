@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 
 namespace Appegy.Storage
 {
+    /// <summary>Describes the contracts and sections of one revision.</summary>
     public sealed class StorageSchema
     {
         private readonly Dictionary<string, StorageContract> _contracts;
@@ -115,11 +116,13 @@ namespace Appegy.Storage
             return hash.ComputeHash(stream);
         }
 
+        /// <summary>Resolves a contract by ID or CLR type.</summary>
         public StorageContract GetContract(string id)
         {
             return _contracts[id];
         }
 
+        /// <summary>Resolves a contract by ID or CLR type.</summary>
         public StorageContract GetContract<T>()
         {
             if (!_types.TryGetValue(typeof(T), out var contract))
@@ -128,6 +131,7 @@ namespace Appegy.Storage
             return contract;
         }
 
+        /// <summary>Gets the declared shape of a collection or container section.</summary>
         public StorageShape GetShape(
             string id,
             string? containerId = null

@@ -3,6 +3,7 @@ using System.IO;
 
 namespace Appegy.Storage
 {
+    /// <summary>Defines a codec for a type that reads or writes nested schema contracts.</summary>
     public abstract class ContextTypeSerializer<T> : TypeSerializer<T>
     {
         public sealed override T ReadFrom(BinaryReader reader)

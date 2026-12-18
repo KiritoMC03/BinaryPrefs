@@ -4,6 +4,7 @@ using Appegy.Storage.Serializers;
 
 namespace Appegy.Storage
 {
+    /// <summary>Registers contracts, sections, and migration steps for one revision.</summary>
     public sealed class StorageSchemaRevisionBuilder
     {
         private delegate void ApplyOperation(
@@ -15,6 +16,7 @@ namespace Appegy.Storage
 
         private readonly List<ApplyOperation> _operations = new();
 
+        /// <summary>Runs a migration that can access multiple storage keys at this point in the revision.</summary>
         public StorageSchemaRevisionBuilder Migrate(IStorageMigration migration)
         {
             if (migration is null)
@@ -30,6 +32,7 @@ namespace Appegy.Storage
             return this;
         }
 
+        /// <summary>Runs a migration for each stored instance of the selected container contract.</summary>
         public StorageSchemaRevisionBuilder MigrateContainer(
             string id,
             IContainerMigration migration
@@ -62,6 +65,7 @@ namespace Appegy.Storage
                 throw new ArgumentException("Register runtime adapters through StorageBindings.", nameof(serializer));
         }
 
+        /// <summary>Registers a codec under a stable contract ID. The short overload uses the codec name.</summary>
         public StorageSchemaRevisionBuilder AddType<T>(TypeSerializer<T> serializer)
         {
             if (serializer is null)
@@ -70,6 +74,7 @@ namespace Appegy.Storage
             return AddType(serializer.TypeName, serializer);
         }
 
+        /// <summary>Registers a codec under a stable contract ID. The short overload uses the codec name.</summary>
         public StorageSchemaRevisionBuilder AddType<T>(
             string id,
             TypeSerializer<T> serializer
@@ -103,6 +108,7 @@ namespace Appegy.Storage
             return this;
         }
 
+        /// <summary>Registers the next codec and the migration from the preceding version of that contract.</summary>
         public StorageSchemaRevisionBuilder UpgradeType<TFrom, TTo>(
             TypeSerializer<TTo> serializer,
             ITypeMigration<TFrom, TTo> migration,
@@ -115,6 +121,7 @@ namespace Appegy.Storage
             return UpgradeType(serializer.TypeName, serializer, migration, transferOwnership);
         }
 
+        /// <summary>Registers the next codec and the migration from the preceding version of that contract.</summary>
         public StorageSchemaRevisionBuilder UpgradeType<TFrom, TTo>(
             string id,
             TypeSerializer<TTo> serializer,
@@ -177,6 +184,7 @@ namespace Appegy.Storage
             return this;
         }
 
+        /// <summary>Declares a stored list using the element contract.</summary>
         public StorageSchemaRevisionBuilder SupportListsOf<T>(string? id = null) =>
             WithContracts((builder, contracts) =>
             {
@@ -184,6 +192,7 @@ namespace Appegy.Storage
                 builder.SupportListsOf<T>(id ?? $"{elementId}.list", elementId);
             });
 
+        /// <summary>Declares a stored list using the element contract.</summary>
         public StorageSchemaRevisionBuilder SupportListsOf<T>(
             string id,
             string elementId
@@ -198,6 +207,7 @@ namespace Appegy.Storage
             );
         }
 
+        /// <summary>Declares a stored set using the element contract.</summary>
         public StorageSchemaRevisionBuilder SupportSetsOf<T>(string? id = null) =>
             WithContracts((builder, contracts) =>
             {
@@ -205,6 +215,7 @@ namespace Appegy.Storage
                 builder.SupportSetsOf<T>(id ?? $"{elementId}.set", elementId);
             });
 
+        /// <summary>Declares a stored set using the element contract.</summary>
         public StorageSchemaRevisionBuilder SupportSetsOf<T>(
             string id,
             string elementId
@@ -219,6 +230,7 @@ namespace Appegy.Storage
             );
         }
 
+        /// <summary>Declares a stored dictionary using the key and value contracts.</summary>
         public StorageSchemaRevisionBuilder SupportDictionariesOf<TKey, TValue>(string? id = null) =>
             WithContracts((builder, contracts) =>
             {
@@ -227,6 +239,7 @@ namespace Appegy.Storage
                 builder.SupportDictionariesOf<TKey, TValue>(id ?? $"dictionary<{keyId},{valueId}>", keyId, valueId);
             });
 
+        /// <summary>Declares a stored dictionary using the key and value contracts.</summary>
         public StorageSchemaRevisionBuilder SupportDictionariesOf<TKey, TValue>(
             string id,
             string keyId,
@@ -247,6 +260,7 @@ namespace Appegy.Storage
             );
         }
 
+        /// <summary>Removes a contract from this revision after its data and dependent sections have been handled.</summary>
         public StorageSchemaRevisionBuilder RemoveType(string id)
         {
             _operations.Add(
@@ -268,10 +282,12 @@ namespace Appegy.Storage
             return this;
         }
 
+        /// <summary>Declares a root type and its header contract.</summary>
         public StorageSchemaRevisionBuilder DeclareContainer<TRoot, THeader>(string id) where TRoot : class =>
             WithContracts((builder, contracts) =>
                 builder.DeclareContainer<TRoot>(id, ResolveContractId<THeader>(contracts)));
 
+        /// <summary>Declares a root type and its header contract.</summary>
         public StorageSchemaRevisionBuilder DeclareContainer<TRoot>(
             string id,
             string headerContractId
@@ -287,18 +303,22 @@ namespace Appegy.Storage
             return AddType(id, new ContainerContract<TRoot>()).RegisterShape(shape, true);
         }
 
+        /// <summary>Declares a section that holds one value.</summary>
         public StorageSchemaRevisionBuilder AddValueSection<T>(string id, string containerId, bool required = true) =>
             WithContracts((builder, contracts) =>
                 builder.AddShape(id, StorageShapeKind.Value, ResolveContractId<T>(contracts), containerId: containerId, required: required));
 
+        /// <summary>Declares an ordered collection section.</summary>
         public StorageSchemaRevisionBuilder AddListSection<T>(string id, string containerId, bool required = true) =>
             WithContracts((builder, contracts) =>
                 builder.AddShape(id, StorageShapeKind.List, ResolveContractId<T>(contracts), containerId: containerId, required: required));
 
+        /// <summary>Declares a section of key-value pairs.</summary>
         public StorageSchemaRevisionBuilder AddDictionarySection<TKey, TValue>(string id, string containerId, bool required = true) =>
             WithContracts((builder, contracts) =>
                 builder.AddShape(id, StorageShapeKind.Dictionary, ResolveContractId<TValue>(contracts), ResolveContractId<TKey>(contracts), containerId, required));
 
+        /// <summary>Declares a container section using explicit contract IDs.</summary>
         public StorageSchemaRevisionBuilder AddShape(
             string id,
             StorageShapeKind kind,
@@ -322,6 +342,7 @@ namespace Appegy.Storage
             return RegisterShape(shape, false);
         }
 
+        /// <summary>Removes a section from this revision.</summary>
         public StorageSchemaRevisionBuilder RemoveShape(
             string id,
             string? containerId = null

@@ -289,6 +289,11 @@ namespace Appegy.Storage
                 return BuildStorage(sections, keyLoadFailedBehaviour, null, null);
             }
 
+            /// <summary>Opens storage with the supplied schema history and migrates older data before returning it.</summary>
+            /// <param name="history">The schema revisions and migration steps.</param>
+            /// <param name="legacyRevision">The known source revision for files without a schema header.</param>
+            /// <param name="configureBindings">Optional runtime bindings for the current schema.</param>
+            /// <param name="keyLoadFailedBehaviour">How to handle keys that cannot be loaded.</param>
             public BinaryStorage Build(
                 StorageSchemaHistory history,
                 int? legacyRevision = null,

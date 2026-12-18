@@ -3,10 +3,12 @@ using System.IO;
 
 namespace Appegy.Storage
 {
+    /// <summary>Writes nested values using the active schema.</summary>
     public sealed class StorageWriter
     {
         private readonly StorageSchema _schema;
 
+        /// <summary>Provides binary access for primitive fields.</summary>
         public BinaryWriter Binary { get; }
         internal StorageSchema Schema => _schema;
 
@@ -19,6 +21,7 @@ namespace Appegy.Storage
             _schema = schema;
         }
 
+        /// <summary>Writes a nested value using its registered codec.</summary>
         public void Write<T>(T value)
         {
             if (!_schema.TryGetContract(typeof(T), out var contract)

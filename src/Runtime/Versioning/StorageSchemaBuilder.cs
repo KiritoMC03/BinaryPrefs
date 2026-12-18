@@ -3,6 +3,7 @@ using System.Collections.Generic;
 
 namespace Appegy.Storage
 {
+    /// <summary>Defines the initial schema and its revision history.</summary>
     public sealed class StorageSchemaBuilder
     {
         private readonly string _id;
@@ -10,6 +11,7 @@ namespace Appegy.Storage
         private readonly Dictionary<int, string> _revisionIdentities = new();
         private int _minimumRevision = 1;
 
+        /// <summary>Starts a history with a stable schema ID and a revision-one configuration.</summary>
         public StorageSchemaBuilder(
             string id,
             Action<StorageSchemaRevisionBuilder> configure
@@ -22,6 +24,7 @@ namespace Appegy.Storage
             _revisions.Add(configure ?? throw new ArgumentNullException(nameof(configure)));
         }
 
+        /// <summary>Sets the oldest revision that can be opened.</summary>
         public StorageSchemaBuilder MinimumSupportedRevision(int revision)
         {
             if (revision < 1)
@@ -31,6 +34,7 @@ namespace Appegy.Storage
             return this;
         }
 
+        /// <summary>Adds the next consecutive revision and its ordered changes.</summary>
         public StorageSchemaBuilder UpgradeSchema(
             int revision,
             Action<StorageSchemaRevisionBuilder> configure
@@ -46,6 +50,7 @@ namespace Appegy.Storage
             return this;
         }
 
+        /// <summary>Distinguishes a revision from one with the same number in another history.</summary>
         public StorageSchemaBuilder WithRevisionIdentity(int revision, string identity)
         {
             if (revision < 1 || revision > _revisions.Count)
@@ -59,6 +64,7 @@ namespace Appegy.Storage
             return this;
         }
 
+        /// <summary>Validates the registrations and returns the schema history.</summary>
         public StorageSchemaHistory Build()
         {
             if (_minimumRevision > _revisions.Count)

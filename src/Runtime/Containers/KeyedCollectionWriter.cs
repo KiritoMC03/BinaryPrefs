@@ -3,6 +3,7 @@ using System.Collections.Generic;
 
 namespace Appegy.Storage
 {
+    /// <summary>Accepts entries from a keyed collection adapter during serialization.</summary>
     public sealed class KeyedCollectionWriter<TKey, TValue>
     {
         private readonly StorageWriter _writer;
@@ -24,6 +25,7 @@ namespace Appegy.Storage
             _values = values;
         }
 
+        /// <summary>Writes one entry with a unique key.</summary>
         public void Add(
             TKey key,
             in TValue value

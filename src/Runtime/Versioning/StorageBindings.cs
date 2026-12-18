@@ -4,12 +4,14 @@ using Appegy.Storage.Serializers;
 
 namespace Appegy.Storage
 {
+    /// <summary>Connects current schema contracts to the types and adapters used by the application.</summary>
     public sealed class StorageBindings
     {
         private readonly Dictionary<string, TypeSerializer> _codecs = new(StringComparer.Ordinal);
 
         private readonly List<Action> _bindCollections = new();
 
+        /// <summary>Gets the current schema for these bindings.</summary>
         public StorageSchema Schema { get; }
 
         internal StorageBindings(StorageSchema schema)
@@ -17,6 +19,7 @@ namespace Appegy.Storage
             Schema = schema;
         }
 
+        /// <summary>Associates a contract with its runtime codec, for example a codec returned by BindCurrent.</summary>
         public StorageBindings Bind<T>(
             string contractId,
             TypeSerializer<T> serializer
@@ -37,6 +40,7 @@ namespace Appegy.Storage
             return this;
         }
 
+        /// <summary>Connects a container contract to its root adapter and section bindings.</summary>
         public StorageBindings AddContainer<TRoot, TContext, THeader>(
             string contractId,
             StorageContainer<TRoot, TContext, THeader> adapter,
@@ -48,6 +52,7 @@ namespace Appegy.Storage
             return Bind(contractId, Schema.AddContainer(contractId, adapter, configure));
         }
 
+        /// <summary>Binds a list contract to its current runtime element type.</summary>
         public StorageBindings BindList<T>(string contractId)
         {
             var shape = GetCollectionShape(contractId, StorageShapeKind.List);
@@ -58,6 +63,7 @@ namespace Appegy.Storage
             return this;
         }
 
+        /// <summary>Binds a set contract to its current runtime element type.</summary>
         public StorageBindings BindSet<T>(string contractId)
         {
             var shape = GetCollectionShape(contractId, StorageShapeKind.Set);
@@ -68,6 +74,7 @@ namespace Appegy.Storage
             return this;
         }
 
+        /// <summary>Binds a dictionary contract to its current runtime key and value types.</summary>
         public StorageBindings BindDictionary<TKey, TValue>(string contractId)
         {
             var shape = GetCollectionShape(contractId, StorageShapeKind.Dictionary);

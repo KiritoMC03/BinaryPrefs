@@ -4,6 +4,7 @@ using System.Collections.Generic;
 
 namespace Appegy.Storage
 {
+    /// <summary>Provides access to elements while migrating a list, set, or container section.</summary>
     public sealed class MigrationSequence<T> : IEnumerable<T>
     {
         private readonly MigrationSection _section;
@@ -18,6 +19,7 @@ namespace Appegy.Storage
             _section = section;
         }
 
+        /// <summary>Adds an element to the sequence.</summary>
         public void Add(T value)
         {
             MigrationTypes.Require<T>(_section.ValueContract);

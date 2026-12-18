@@ -3,6 +3,7 @@ using System.Collections.Generic;
 
 namespace Appegy.Storage
 {
+    /// <summary>Provides access to keyed rows while migrating a dictionary or a container section.</summary>
     public sealed class MigrationTable<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
     {
         private readonly MigrationSection _section;
@@ -16,6 +17,7 @@ namespace Appegy.Storage
             _section = section;
         }
 
+        /// <summary>Adds a row with a new key.</summary>
         public void Add(
             TKey key,
             TValue value
@@ -26,6 +28,7 @@ namespace Appegy.Storage
             _section.Add(key, value);
         }
 
+        /// <summary>Removes the row for the supplied key if present.</summary>
         public bool Remove(TKey key)
         {
             MigrationTypes.Require<TKey>(_section.KeyContract);
